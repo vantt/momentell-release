@@ -179,7 +179,8 @@ jobs:
           printf 'Xem [[B]].\n' > "$t/vault/A.md"
           (cd "$t/plugin" && unzip -q "$GITHUB_WORKSPACE/plugin-out/momentell-obsidian-plugin.zip")
           # Chạy thử (không ghi gì, không tải gì): kiểm zip có đủ ba file và manifest cùng phiên bản binary.
-          HOME="$t/home" XDG_CACHE_HOME="$t/home/cache" out/momentell-${{ matrix.target }} init "$t/vault" \
+          # Runner không có Obsidian: giả là đã cài (init/obsidian_check.rs), như các test chạy binary.
+          MOMENTELL_OBSIDIAN_VERSION=1.16.0 HOME="$t/home" XDG_CACHE_HOME="$t/home/cache" out/momentell-${{ matrix.target }} init "$t/vault" \
             --plugin-dir "$t/plugin" --no-search --config "$t/claude_desktop_config.json" --json > "$t/report.json"
           grep -q '"ok": true' "$t/report.json"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
