@@ -39,10 +39,13 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Ba đích: x86_64-unknown-linux-gnu (ubuntu-24.04: binary cần glibc ≥ 2.38 vì ONNX Runtime của pyke, install.sh kiểm trước khi tải; thử install.sh),
+        # Bốn đích: x86_64-unknown-linux-gnu (ubuntu-24.04: binary cần glibc ≥ 2.38 vì ONNX Runtime của pyke, install.sh kiểm trước khi tải; thử install.sh),
+        # aarch64-unknown-linux-gnu (ubuntu-24.04-arm, cùng trần glibc; rc.4 không có đích này nên chỉ thử cài mới: `sh-new`),
         # aarch64-apple-darwin (macos-15; thử install.sh), x86_64-pc-windows-msvc (windows-2025; thử install.ps1).
-        # Không `full` thì bỏ đích macOS. Không có macOS Intel: pkm v0.7.0 không có ONNX Runtime cho đích đó (DECISIONS).
-        include: ${{ fromJSON(inputs.full && '[{"target":"x86_64-unknown-linux-gnu","os":"ubuntu-24.04","installer":"sh"},{"target":"aarch64-apple-darwin","os":"macos-15","installer":"sh"},{"target":"x86_64-pc-windows-msvc","os":"windows-2025","installer":"ps1"}]' || '[{"target":"x86_64-unknown-linux-gnu","os":"ubuntu-24.04","installer":"sh"},{"target":"x86_64-pc-windows-msvc","os":"windows-2025","installer":"ps1"}]') }}
+        # `once`: bước chạy một lần cho mọi đích (shellcheck, plugin Obsidian). Không `full` thì bỏ macOS và linux arm64.
+        # Không có macOS Intel: pkm v0.7.0 không có ONNX Runtime cho đích đó; không có musl: ORT của pyke không có bản dựng
+        # sẵn cho musl (DECISIONS).
+        include: ${{ fromJSON(inputs.full && '[{"target":"x86_64-unknown-linux-gnu","os":"ubuntu-24.04","installer":"sh","once":true},{"target":"aarch64-unknown-linux-gnu","os":"ubuntu-24.04-arm","installer":"sh-new"},{"target":"aarch64-apple-darwin","os":"macos-15","installer":"sh"},{"target":"x86_64-pc-windows-msvc","os":"windows-2025","installer":"ps1"}]' || '[{"target":"x86_64-unknown-linux-gnu","os":"ubuntu-24.04","installer":"sh","once":true},{"target":"x86_64-pc-windows-msvc","os":"windows-2025","installer":"ps1"}]') }}
     runs-on: ${{ matrix.os }}
     defaults:
       run:
@@ -95,18 +98,33 @@ jobs:
           echo "version=v$(sh scripts/release-assets.sh version)" >> "$GITHUB_OUTPUT"
 
       - name: shellcheck các script
-        if: runner.os == 'Linux'
+        if: matrix.once
         run: shellcheck scripts/*.sh
       # Bản phát hành cũ để thử nâng từ rc.4 và đường lùi về rc.4. Release rc.4 nằm ở repo mã nguồn (private): đọc bằng
       # SOURCE_READ_TOKEN ở repo công khai, bằng token của job ở chính repo đó.
       - name: Fixture v0.1.0-rc.4
-        if: matrix.installer != 'none'
+        if: matrix.installer == 'sh' || matrix.installer == 'ps1'
         env:
           GH_TOKEN: ${{ secrets.SOURCE_READ_TOKEN || github.token }}
         run: |
           gh release download v0.1.0-rc.4 --repo "$SOURCE_REPO" --dir "$RUNNER_TEMP/rc4" \
             --pattern "pkm-${{ matrix.target }}*" --pattern checksums.txt --pattern install.sh --pattern install.ps1
           ls -l "$RUNNER_TEMP/rc4"
+      # Đích chưa có trong rc.4: cài mới từ asset vừa dựng, chạy lại (không làm gì), gỡ.
+      - name: Thử cài mới bằng install.sh
+        if: matrix.installer == 'sh-new'
+        run: |
+          set -euo pipefail
+          v="${{ steps.pack.outputs.version }}"
+          d="$RUNNER_TEMP/new-install"
+          export HOME="$RUNNER_TEMP/new-home"; mkdir -p "$HOME"
+          sh scripts/install.sh --local-fixture out --version "$v" --install-dir "$d" --no-modify-path </dev/null
+          "$d/momentell" --version | grep -q "^momentell ${v#v} "
+          # Đọc hết rồi mới grep: `grep -q` thoát sớm làm bộ cài nhận SIGPIPE, pipefail đánh hỏng bước.
+          again=$(sh scripts/install.sh --local-fixture out --version "$v" --install-dir "$d" --no-modify-path </dev/null 2>&1)
+          printf '%s\n' "$again" | grep -q "nothing to do"
+          sh scripts/install.sh --uninstall --yes --install-dir "$d" </dev/null
+          [ ! -e "$d/momentell" ]
       - name: Thử vòng đời install.sh
         if: matrix.installer == 'sh'
         env:
@@ -140,20 +158,20 @@ jobs:
 
       # Plugin Obsidian: một bản cho mọi nền, nên chỉ dựng trên Linux. `build` kiểm phiên bản manifest == crate.
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
-        if: runner.os == 'Linux'
+        if: matrix.once
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        if: runner.os == 'Linux'
+        if: matrix.once
         with:
           node-version: 24
           cache: pnpm
       - name: Dựng và đóng gói plugin Obsidian
-        if: runner.os == 'Linux'
+        if: matrix.once
         run: |
           pnpm install --frozen-lockfile
           pnpm --filter momentell-obsidian-plugin run build
           sh scripts/release-assets.sh plugin apps/obsidian-plugin/dist plugin-out
       - name: Thử momentell init với plugin vừa dựng
-        if: runner.os == 'Linux'
+        if: matrix.once
         run: |
           set -euo pipefail
           t="$RUNNER_TEMP/setup-smoke"
@@ -165,7 +183,7 @@ jobs:
             --plugin-dir "$t/plugin" --no-search --config "$t/claude_desktop_config.json" --json > "$t/report.json"
           grep -q '"ok": true' "$t/report.json"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: runner.os == 'Linux'
+        if: matrix.once
         with:
           name: momentell-obsidian-plugin
           path: plugin-out/momentell-obsidian-plugin.zip
